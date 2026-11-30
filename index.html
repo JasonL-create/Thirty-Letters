@@ -137,7 +137,7 @@ function syncStatus(t){const el=$('boardSyncStatus');if(t.startsWith('Sync error
 function meaningful(x){return x&&(x.current.some(v=>v!==null)||x.board.some(v=>v!==null)||x.checkpoints.some(Boolean)||x.solve)}
 function sameBoard(a,b){const norm=x=>Array.isArray(x)?x.map(norm):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,norm(x[k])])):x;return JSON.stringify(norm(a))===JSON.stringify(norm(b))}
 async function boardSync(initial=false){
- if(!livePuzzle||!liveUser||!testMode||boardBusy)return;
+ if(!livePuzzle||!liveUser||testMode||boardBusy)return;
  boardBusy=true;let id=livePuzzle.id,mode=testMode;
  try{
  if(initial){boardReady=false;boardRevision=0;boardBase=''}
