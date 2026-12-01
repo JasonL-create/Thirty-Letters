@@ -136,30 +136,30 @@ function applyCloud(x){if(!validCloud(x))throw Error('Invalid cloud board');boar
 function syncStatus(t){const el=$('boardSyncStatus');if(t.startsWith('Sync error:')){el.hidden=false;el.textContent='Board synchronization is temporarily unavailable. Your local progress is retained; the game will retry automatically.';}else if(t.startsWith('Synced')){el.hidden=true;el.textContent='';}}
 function meaningful(x){return x&&(x.current.some(v=>v!==null)||x.board.some(v=>v!==null)||x.checkpoints.some(Boolean)||x.solve)}
 function sameBoard(a,b){const norm=x=>Array.isArray(x)?x.map(norm):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,norm(x[k])])):x;return JSON.stringify(norm(a))===JSON.stringify(norm(b))}
-function boardScore(a){return find(a).reduce((n,w)=>n+w.p,0)}
-function protectBest(out,...sources){for(const x of sources){if(!validCloud(x))continue;for(const a of [x.board,x.current,...x.checkpoints.filter(Boolean).map(c=>c.board)])if(boardScore(a)>boardScore(out.board))out.board=a.slice();if(!out.solve&&x.solve)out.solve=x.solve;out.started=out.started||x.started;}out.best=boardScore(out.board);return out}
-function backupBoard(x){try{localStorage.setItem(saveKey()+'-conflict-'+Date.now(),JSON.stringify(x))}catch(e){console.warn('Backup unavailable',e)}}
-function mergeBoards(local,remote,base,keep){let out=JSON.parse(JSON.stringify(keep?local:remote));protectBest(out,local,remote);out.checkpoints=[0,1].map(i=>{let l=local.checkpoints[i],r=remote.checkpoints[i],old=base?.checkpoints[i];if(sameBoard(l,r))return l;if(base&&sameBoard(l,old))return r;if(base&&sameBoard(r,old))return l;if(!base&&(!l||!r))return l||r;return keep?l:r});return out}
-function recoverLocalBest(){let key=saveKey()+'-recovery51b-'+liveUser;try{if(localStorage.getItem(key))return;let winner=boardPayload();for(let i=0;i<localStorage.length;i++){let k=localStorage.key(i);if(!k?.startsWith(saveKey()+'-conflict-'))continue;try{protectBest(winner,JSON.parse(localStorage.getItem(k)))}catch(e){}}if(winner.best>best&&confirm('A local backup contains a '+winner.best+' point board. Restore it as your personal best? Only accept if this was your board.')){best=winner.best;bestBoard=winner.board.slice();update(true)}localStorage.setItem(key,'1')}catch(e){console.warn('Recovery:',e)}}
 async function boardSync(initial=false){
  if(!livePuzzle||!liveUser||testMode||boardBusy)return;
- boardBusy=true;let id=livePuzzle.id,mode=testMode,user=liveUser;
+ boardBusy=true;let id=livePuzzle.id,mode=testMode;
  try{
- if(initial){recoverLocalBest();boardReady=false;boardRevision=0;boardBase=''}
- let local=boardPayload(),serialized=JSON.stringify(local),changed=boardReady&&(!boardBase||!sameBoard(local,JSON.parse(boardBase))),base=boardBase?JSON.parse(boardBase):null;
+ if(initial){boardReady=false;boardRevision=0;boardBase=''}
+ let local=boardPayload(),serialized=JSON.stringify(local),changed=boardReady&&serialized!==boardBase;
+ syncStatus('Checking cloud board…');
  let r=await client.rpc('tl_board_exchange',{p_id:id,p_test:mode,p_revision:changed?boardRevision:null,p_payload:changed?local:null});
- if(r.error)throw r.error;if(livePuzzle.id!==id||liveUser!==user||testMode!==mode)return;let remote=r.data;if(!remote)throw Error('Missing cloud response');
- if(remote.payload){if(!validCloud(remote.payload))throw Error('Invalid cloud board');
- let current=boardPayload(),edited=!sameBoard(current,local);
- if(remote.accepted||!boardReady||remote.revision!==boardRevision){
- let divergent=edited||changed||(!boardReady&&meaningful(current));let keep=remote.accepted?edited:divergent&&!meaningful(remote.payload)&&meaningful(current);
- if(!remote.accepted&&divergent&&!sameBoard(current.current,remote.payload.current)&&!keep){backupBoard(current);keep=confirm('Working boards differ. OK keeps this device’s working board; Cancel loads the cloud working board. Your highest personal best is protected.');}
- let merged=mergeBoards(current,remote.payload,remote.accepted?local:base,keep);
- if(!sameBoard(current,merged)){backupBoard(current);applyCloud(merged)}
- boardRevision=remote.revision;boardBase=JSON.stringify(remote.payload);boardReady=true;
+ if(r.error)throw r.error;let remote=r.data;if(!remote)throw Error('Missing cloud response');
+ if(remote.accepted){boardRevision=remote.revision;boardBase=serialized;boardReady=true;}
+ else if(remote.payload){
+ if(!validCloud(remote.payload))throw Error('Invalid cloud board');
+ if(!boardReady||remote.revision!==boardRevision){
+ let current=boardPayload(),edited=!sameBoard(current,local),divergent=edited||changed||(!boardReady&&meaningful(current));
+ let keep=divergent&&!sameBoard(current,remote.payload)&&!meaningful(remote.payload)&&meaningful(current);
+ if(divergent&&!sameBoard(current,remote.payload)&&!keep){
+ localStorage.setItem(saveKey()+'-conflict-'+Date.now(),JSON.stringify(current));
+ keep=confirm('Boards differ across devices. OK keeps this device’s board; Cancel loads the cloud board. Your local board is backed up.');
+ }
+ if(keep){boardRevision=remote.revision;boardBase=JSON.stringify(remote.payload);boardReady=true;}
+ else{applyCloud(remote.payload);boardRevision=remote.revision;boardBase=JSON.stringify(boardPayload());boardReady=true;}
  }
  }else{boardRevision=0;boardBase='';boardReady=true;}
- if(!sameBoard(boardPayload(),boardBase?JSON.parse(boardBase):null)){syncStatus('Board changes pending');window.tlBoardDirty();}else{boardBase=JSON.stringify(boardPayload());syncStatus('Synced · revision '+boardRevision);}
+ if(JSON.stringify(boardPayload())!==boardBase){syncStatus('Board changes pending');window.tlBoardDirty();}else syncStatus('Synced · revision '+boardRevision+' · '+new Date().toLocaleTimeString());
  }catch(e){console.warn('Board sync:',e);syncStatus('Sync error: '+(e.message||String(e)));}finally{boardBusy=false}
 }
 window.tlBoardDirty=()=>{if(boardApplying)return;clearTimeout(boardTimer);boardTimer=setTimeout(()=>boardSync(),650)};
@@ -170,10 +170,10 @@ async function refreshPuzzle(){if(!liveUser||refreshing)return;refreshing=true;t
 $('feedbackForm').addEventListener('submit',async e=>{e.preventDefault();let btn=e.target.querySelector('button'),status=$('feedbackStatus');btn.disabled=true;try{let r=await client.rpc('tl_send_feedback',{p_category:$('feedbackCategory').value,p_message:$('feedbackMessage').value});if(r.error)throw r.error;$('feedbackMessage').value='';status.textContent='Thank you for your feedback!'}catch(err){status.textContent='Could not send. Please try again.'}finally{btn.disabled=false}});function message(t){status.textContent=t}async function unlock(name){let session=await client.auth.getSession();liveUser=session.data.session.user.id;await refreshPuzzle();fetchOfficialStats();window.thirtyRefresh=()=>{if(signingOut)return;return refreshPuzzle().catch(e=>{gate.hidden=false;main.inert=true;retry(e.message)});};$('secureAccount').hidden=!!session.data.session.user.email;$('statsUsername').textContent=name;$('settingsUsername').textContent=name;message('Welcome, '+name);gate.hidden=true;clock();window.thirtyBetaPlayer=name;requestAnimationFrame(()=>{if(typeof fitBoard==='function')fitBoard()})}
 function retry(t){gate.classList.remove('checking');message(t);join.disabled=false;join.textContent='Retry connection';ready=false;fields.hidden=true;fields.querySelectorAll('input').forEach(x=>x.disabled=true)}
 async function check(){gate.classList.add('checking');join.disabled=true;message('Connecting…');try{if(!window.supabase)throw Error('Connection library unavailable.');client=client||window.supabase.createClient('https://ssktawhcaxhjqyrzggqo.supabase.co','sb_publishable_9BfTDwqc0C0WN4zCHfZNOg_ks_aUk1w',{auth:{persistSession:true,autoRefreshToken:true}});let {data,error}=await client.auth.getSession();if(error)throw error;if(data.session){let r=await client.from('players').select('username,active').eq('id',data.session.user.id).maybeSingle();if(r.error)throw r.error;if(r.data?.active){await unlock(r.data.username);return}}gate.classList.remove('checking');ready=true;fields.hidden=false;fields.querySelectorAll('input').forEach(x=>x.disabled=false);syncMode();join.disabled=false}catch(e){retry(e.message||'Could not connect.')}}
-function syncMode(){$('authMode').value='login';let fresh=$('authMode').value==='new';$('inviteFields').hidden=!fresh;$('betaCode').required=fresh;$('betaCode').disabled=!fresh;$('betaPassword').autocomplete=fresh?'new-password':'current-password';$('betaPasswordLabel').textContent=fresh?'Create Password':'Password';$('betaName').placeholder=fresh?'Choose a username (3–24 characters)':'Enter your username';$('betaPassword').placeholder=fresh?'At least 8 characters':'Enter your password';join.textContent=fresh?'Create Account':'Sign In';message(fresh?'Enter your invitation to join.':'Sign in with your username and password.');}
+function syncMode(){let fresh=$('authMode').value==='new';$('inviteFields').hidden=!fresh;$('betaCode').required=fresh;$('betaCode').disabled=!fresh;$('betaPassword').autocomplete=fresh?'new-password':'current-password';$('betaPasswordLabel').textContent=fresh?'Create Password':'Password';$('betaName').placeholder=fresh?'Choose a username (3–24 characters)':'Enter your username';$('betaPassword').placeholder=fresh?'At least 8 characters':'Enter your password';join.textContent=fresh?'Create Account':'Sign In';message(fresh?'Enter your invitation to join.':'Sign in with your username and password.');}
 $('authMode').onchange=syncMode;
 let signingOut=false;
-$('authMode').value='login';$('authMode').disabled=true;
+$('authMode').value='login';$('authMode').disabled=false;
 
 $('signOutButton').onclick=async()=>{
  if(signingOut)return;
